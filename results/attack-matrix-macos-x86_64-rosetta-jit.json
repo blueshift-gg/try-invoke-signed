@@ -1,0 +1,562 @@
+[
+  {
+    "direct_mapping": true,
+    "name": "program returns an error",
+    "op": 10,
+    "plain_error": "custom program error: 0x2a",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "program panics",
+    "op": 30,
+    "plain_error": "SBF program Panicked in programs/try-probe/src/lib.rs at 659:20",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "out of compute units in the VM",
+    "op": 13,
+    "plain_error": "exceeded CUs meter at BPF instruction",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "out of compute units in a syscall",
+    "op": 33,
+    "plain_error": "Computational budget exceeded",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "store into read-only program memory",
+    "op": 14,
+    "plain_error": "Access violation writing 8 bytes at address 0x8 (in allocated region)",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "load from an unmapped address",
+    "op": 31,
+    "plain_error": "Access violation reading 8 bytes at address 0xa00000000 (in unallocated region)",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "store past the end of the heap",
+    "op": 51,
+    "plain_error": "Access violation writing 8 bytes at address 0x300010000 (in unallocated region)",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "VM call stack overflow",
+    "op": 32,
+    "plain_error": "exceeded max BPF to BPF call depth",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "CPI too deep",
+    "op": 34,
+    "plain_error": "Cross-program invocation call depth too deep",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "reentrancy into the caller",
+    "op": 17,
+    "plain_error": "Cross-program invocation reentrancy not allowed for this instruction",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "nested try",
+    "op": 18,
+    "plain_error": "sol_try_invoke_signed_v2 can only be called from a top-level instruction",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "instruction trace full",
+    "op": 24,
+    "plain_error": "Failure(MaxInstructionTraceLengthExceeded)",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "failure at stack height 3",
+    "op": 47,
+    "plain_error": "custom program error: 0x2a",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "CPI escalates write",
+    "op": 36,
+    "plain_error": "Cross-program invocation with unauthorized signer or writable account",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "CPI escalates signer",
+    "op": 37,
+    "plain_error": "Cross-program invocation with unauthorized signer or writable account",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "CPI with an unmapped instruction",
+    "op": 45,
+    "plain_error": "Access violation reading 32 bytes at address 0x736d6172676f7270 (in unallocated region)",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "CPI with a 33-byte seed",
+    "op": 46,
+    "plain_error": "Could not create program address with signer seeds: Length of the seed is too long for address generation",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "CPI into a non-program",
+    "op": 48,
+    "plain_error": "Unsupported program id",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "mints a lamport, returns success",
+    "op": 38,
+    "plain_error": "sum of account balances before and after instruction do not match",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "debits an account it doesn't own",
+    "op": 39,
+    "plain_error": "instruction spent from the balance of an account it does not own",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "writes data it doesn't own",
+    "op": 40,
+    "plain_error": "instruction modified data of an account it does not own",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "writes read-only data",
+    "op": 41,
+    "plain_error": "instruction modified data of a read-only account",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "credits a read-only account",
+    "op": 53,
+    "plain_error": "instruction changed the balance of a read-only account",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "changes owner of non-empty account",
+    "op": 42,
+    "plain_error": "instruction illegally modified the program id of an account",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "grows A, then errors",
+    "op": 12,
+    "plain_error": "custom program error: 0x2a",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "grows A past 10 KiB",
+    "op": 43,
+    "plain_error": "Failed to reallocate account data",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "1,025 bytes of return data",
+    "op": 44,
+    "plain_error": "Return data too large (1025 > 1024)",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "sets return data, then errors",
+    "op": 16,
+    "plain_error": "custom program error: 0x2a",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "system transfer, then errors",
+    "op": 15,
+    "plain_error": "custom program error: 0x2a",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "system transfer, insufficient funds",
+    "op": 49,
+    "plain_error": "custom program error: 0x1",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "system transfer, missing signature",
+    "op": 50,
+    "plain_error": "missing required signature for instruction",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "system allocates 1 KiB, then errors",
+    "op": 54,
+    "plain_error": "custom program error: 0x2a",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "grows A by 10 KiB, then errors",
+    "op": 58,
+    "plain_error": "custom program error: 0x2a",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "CPI into the loader",
+    "op": 25,
+    "plain_error": "succeeds (refused only inside a try)",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": true,
+    "name": "leaves A below rent exemption",
+    "op": 23,
+    "plain_error": "Failure(AccountNotRentExempt)",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "program returns an error",
+    "op": 10,
+    "plain_error": "custom program error: 0x2a",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "program panics",
+    "op": 30,
+    "plain_error": "SBF program Panicked in programs/try-probe/src/lib.rs at 659:20",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "out of compute units in the VM",
+    "op": 13,
+    "plain_error": "exceeded CUs meter at BPF instruction",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "out of compute units in a syscall",
+    "op": 33,
+    "plain_error": "Computational budget exceeded",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "store into read-only program memory",
+    "op": 14,
+    "plain_error": "Access violation writing 8 bytes at address 0x8 (in allocated region)",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "load from an unmapped address",
+    "op": 31,
+    "plain_error": "Access violation reading 8 bytes at address 0xa00000000 (in unallocated region)",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "store past the end of the heap",
+    "op": 51,
+    "plain_error": "Access violation writing 8 bytes at address 0x300010000 (in unallocated region)",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "VM call stack overflow",
+    "op": 32,
+    "plain_error": "exceeded max BPF to BPF call depth",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "CPI too deep",
+    "op": 34,
+    "plain_error": "Cross-program invocation call depth too deep",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "reentrancy into the caller",
+    "op": 17,
+    "plain_error": "Cross-program invocation reentrancy not allowed for this instruction",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "nested try",
+    "op": 18,
+    "plain_error": "sol_try_invoke_signed_v2 can only be called from a top-level instruction",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "instruction trace full",
+    "op": 24,
+    "plain_error": "Failure(MaxInstructionTraceLengthExceeded)",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "failure at stack height 3",
+    "op": 47,
+    "plain_error": "custom program error: 0x2a",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "CPI escalates write",
+    "op": 36,
+    "plain_error": "Cross-program invocation with unauthorized signer or writable account",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "CPI escalates signer",
+    "op": 37,
+    "plain_error": "Cross-program invocation with unauthorized signer or writable account",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "CPI with an unmapped instruction",
+    "op": 45,
+    "plain_error": "Access violation reading 32 bytes at address 0x736d6172676f7270 (in unallocated region)",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "CPI with a 33-byte seed",
+    "op": 46,
+    "plain_error": "Could not create program address with signer seeds: Length of the seed is too long for address generation",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "CPI into a non-program",
+    "op": 48,
+    "plain_error": "Unsupported program id",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "mints a lamport, returns success",
+    "op": 38,
+    "plain_error": "sum of account balances before and after instruction do not match",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "debits an account it doesn't own",
+    "op": 39,
+    "plain_error": "instruction spent from the balance of an account it does not own",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "writes data it doesn't own",
+    "op": 40,
+    "plain_error": "instruction modified data of an account it does not own",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "writes read-only data",
+    "op": 41,
+    "plain_error": "instruction modified data of a read-only account",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "credits a read-only account",
+    "op": 53,
+    "plain_error": "instruction changed the balance of a read-only account",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "changes owner of non-empty account",
+    "op": 42,
+    "plain_error": "instruction illegally modified the program id of an account",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "grows A, then errors",
+    "op": 12,
+    "plain_error": "custom program error: 0x2a",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "grows A past 10 KiB",
+    "op": 43,
+    "plain_error": "Failed to reallocate account data",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "1,025 bytes of return data",
+    "op": 44,
+    "plain_error": "Return data too large (1025 > 1024)",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "sets return data, then errors",
+    "op": 16,
+    "plain_error": "custom program error: 0x2a",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "system transfer, then errors",
+    "op": 15,
+    "plain_error": "custom program error: 0x2a",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "system transfer, insufficient funds",
+    "op": 49,
+    "plain_error": "custom program error: 0x1",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "system transfer, missing signature",
+    "op": 50,
+    "plain_error": "missing required signature for instruction",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "system allocates 1 KiB, then errors",
+    "op": 54,
+    "plain_error": "custom program error: 0x2a",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "grows A by 10 KiB, then errors",
+    "op": 58,
+    "plain_error": "custom program error: 0x2a",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "CPI into the loader",
+    "op": 25,
+    "plain_error": "succeeds (refused only inside a try)",
+    "total_cu": 101676,
+    "try_cu": 101067
+  },
+  {
+    "direct_mapping": false,
+    "name": "leaves A below rent exemption",
+    "op": 23,
+    "plain_error": "Failure(AccountNotRentExempt)",
+    "total_cu": 101676,
+    "try_cu": 101067
+  }
+]

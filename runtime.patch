@@ -1,0 +1,896 @@
+diff -ruN a/solana-program-runtime-4.5.1/src/cpi.rs b/solana-program-runtime-4.5.1/src/cpi.rs
+--- a/solana-program-runtime-4.5.1/src/cpi.rs
++++ b/solana-program-runtime-4.5.1/src/cpi.rs
+@@ -7,19 +7,21 @@
+         memory_context::SerializedAccountMetadata,
+         serialization::{create_memory_region_of_account, modify_memory_region_of_account},
+     },
++    solana_account::ReadableAccount,
+     solana_account_view::RuntimeAccount,
+-    solana_instruction::{AccountMeta, Instruction},
++    solana_instruction::{AccountMeta, Instruction, TRANSACTION_LEVEL_STACK_HEIGHT},
+     solana_instruction_error::InstructionError,
+     solana_loader_v3_interface::instruction as bpf_loader_upgradeable,
+     solana_program_entrypoint::MAX_PERMITTED_DATA_INCREASE,
+     solana_pubkey::{MAX_SEEDS, Pubkey, PubkeyError},
+     solana_sbpf::{ebpf, memory_region::MemoryMapping},
+-    solana_sdk_ids::{bpf_loader, bpf_loader_deprecated, native_loader},
++    solana_sdk_ids::{bpf_loader, bpf_loader_deprecated, loader_v4, native_loader},
+     solana_stable_layout::stable_instruction::StableInstruction,
+     solana_svm_log_collector::ic_msg,
+     solana_svm_timings::ExecuteTimings,
+     solana_transaction_context::{
+         IndexOfAccount, MAX_ACCOUNTS_PER_INSTRUCTION, MAX_INSTRUCTION_DATA_LEN,
++        transaction::TryInvokeCheckpoint,
+         instruction_accounts::BorrowedInstructionAccount, vm_slice::VmSlice,
+     },
+     std::mem,
+@@ -54,11 +56,19 @@
+     },
+     #[error("Program {0} not supported by inner instructions")]
+     ProgramNotSupported(Pubkey),
++    #[error("sol_try_invoke_signed_v2 can only be called from a top-level instruction")]
++    TryInvokeNotTopLevel,
++    #[error("Program {0} can not be called by sol_try_invoke_signed_v2")]
++    TryInvokeProgramNotSupported(Pubkey),
++    #[error("sol_try_invoke_signed_v2 requested {requested} compute units, only {remaining} remain")]
++    TryInvokeComputeUnitsUnavailable { requested: u64, remaining: u64 },
+ }
+ 
+ type Error = Box<dyn std::error::Error>;
+ 
+ const SUCCESS: u64 = 0;
++/// Returned by `sol_try_invoke_signed_v2` when the tried CPI failed and was rolled back
++pub const TRY_INVOKE_FAILED: u64 = 1;
+ /// Maximum signers
+ const MAX_SIGNERS: usize = 16;
+ ///SIMD-0339 based calculation of AccountInfo translation byte size. Fixed size of **80 bytes** for each AccountInfo broken down as:
+@@ -257,9 +267,21 @@
+     {
+         return Err(Box::new(CpiError::ProgramNotSupported(*program_id)));
+     }
++    // Loaders write to the program cache, which a failed try can not roll back.
++    if invoke_context.is_in_try_scope() && is_loader(program_id) {
++        return Err(Box::new(CpiError::TryInvokeProgramNotSupported(*program_id)));
++    }
+     Ok(())
+ }
+ 
++fn is_loader(program_id: &Pubkey) -> bool {
++    native_loader::check_id(program_id)
++        || bpf_loader::check_id(program_id)
++        || bpf_loader_deprecated::check_id(program_id)
++        || solana_sdk_ids::bpf_loader_upgradeable::check_id(program_id)
++        || loader_v4::check_id(program_id)
++}
++
+ /// Host side representation of AccountInfo or SolAccountInfo passed to the CPI syscall.
+ ///
+ /// At the start of a CPI, this can be different from the data stored in the
+@@ -987,10 +1009,330 @@
+     signers_seeds_addr: u64,
+     signers_seeds_len: u64,
+ ) -> Result<u64, Error> {
+-    // CPI entry.
+-    //
+-    // Translate the inputs to the syscall and synchronize the caller's account
+-    // changes so the callee can see them.
++    let mut accounts = cpi_entry::<S>(
++        invoke_context,
++        instruction_addr,
++        account_infos_addr,
++        account_infos_len,
++        signers_seeds_addr,
++        signers_seeds_len,
++    )?;
++
++    // Process the callee instruction
++    let mut compute_units_consumed = 0;
++    invoke_context
++        .process_instruction(&mut compute_units_consumed, &mut ExecuteTimings::default())?;
++
++    cpi_exit(invoke_context, &mut accounts)?;
++    Ok(SUCCESS)
++}
++
++/// Call process instruction and recover from its failure, used by `sol_try_invoke_signed_v2`.
++///
++/// Errors in the caller's own arguments abort the transaction exactly like `cpi_common`. Once the
++/// callee is entered, any failure rolls back every writable account of the callee, charges the
++/// whole `max_compute_units` sub-meter and returns `TRY_INVOKE_FAILED` to the caller.
++#[allow(clippy::too_many_arguments)]
++pub fn try_cpi_common<S: SyscallInvokeSigned>(
++    invoke_context: &mut InvokeContext,
++    instruction_addr: u64,
++    account_infos_addr: u64,
++    account_infos_len: u64,
++    signers_seeds_addr: u64,
++    signers_seeds_len: u64,
++    max_compute_units: u64,
++) -> Result<u64, Error> {
++    // Only top-level instructions may try, so there is never more than one live checkpoint.
++    if invoke_context.get_stack_height() != TRANSACTION_LEVEL_STACK_HEIGHT {
++        return Err(Box::new(CpiError::TryInvokeNotTopLevel));
++    }
++
++    let trace_mark = invoke_context.transaction_context.trace_mark();
++    let mut accounts = cpi_entry::<S>(
++        invoke_context,
++        instruction_addr,
++        account_infos_addr,
++        account_infos_len,
++        signers_seeds_addr,
++        signers_seeds_len,
++    )?;
++
++    // The callee itself must be an SBF program, builtins are never tried.
++    let transaction_context = &invoke_context.transaction_context;
++    let callee_context = transaction_context.get_next_instruction_context()?;
++    let callee_program_id = *callee_context.get_program_key()?;
++    let callee_owner = callee_context.get_program_owner()?;
++    if native_loader::check_id(&callee_owner) || !is_loader(&callee_owner) {
++        return Err(Box::new(CpiError::TryInvokeProgramNotSupported(
++            callee_program_id,
++        )));
++    }
++
++    // Every account the callee (or anything it calls) can modify is writable in the callee.
++    let mut writable_accounts = Vec::new();
++    let mut checkpoint_bytes = 0usize;
++    for (index_in_callee, instruction_account) in
++        callee_context.instruction_accounts().iter().enumerate()
++    {
++        if !instruction_account.is_writable()
++            || callee_context
++                .is_instruction_account_duplicate(index_in_callee as IndexOfAccount)?
++                .is_some()
++        {
++            continue;
++        }
++        let data_len = transaction_context
++            .accounts()
++            .try_borrow(instruction_account.index_in_transaction)?
++            .data()
++            .len();
++        checkpoint_bytes = checkpoint_bytes.saturating_add(data_len);
++        writable_accounts.push(instruction_account.index_in_transaction);
++    }
++
++    // An imbalance the caller synced into the callee's accounts is the caller's own error. The
++    // callee's push would reject it, so check it here, before it can be caught.
++    if transaction_context.get_lamports_delta() != 0 {
++        return Err(Box::new(InstructionError::UnbalancedInstruction));
++    }
++
++    // Charge for the checkpoint before taking it.
++    let amount = (checkpoint_bytes as u64)
++        .checked_div(invoke_context.get_execution_cost().cpi_bytes_per_unit)
++        .unwrap_or(u64::MAX);
++    invoke_context.consume_checked(amount)?;
++
++    let remaining = invoke_context
++        .transaction_context
++        .compute_meter
++        .get_remaining();
++    if max_compute_units > remaining {
++        return Err(Box::new(CpiError::TryInvokeComputeUnitsUnavailable {
++            requested: max_compute_units,
++            remaining,
++        }));
++    }
++    let checkpoint = invoke_context
++        .transaction_context
++        .checkpoint(&writable_accounts, trace_mark)?;
++    // Logged before the mark so it survives a rollback. It doesn't match the `invoke [N]` form,
++    // so log parsers that track the call stack skip it.
++    let caller_program_id = *invoke_context
++        .transaction_context
++        .get_current_instruction_context()?
++        .get_program_key()?;
++    ic_msg!(
++        invoke_context,
++        "Program {} try invoke [{}]",
++        caller_program_id,
++        invoke_context.get_stack_height()
++    );
++    let log_mark = invoke_context.get_log_collector().map(|log_collector| {
++        let log_collector = log_collector.borrow();
++        (
++            log_collector.messages.len(),
++            log_collector.bytes_written,
++            log_collector.limit_warning,
++        )
++    });
++
++    // Run the callee on its own sub-meter.
++    let compute_meter = &invoke_context.transaction_context.compute_meter;
++    let reserved_remaining = remaining.saturating_sub(max_compute_units);
++    compute_meter.set_remaining(max_compute_units);
++    invoke_context.set_try_scope(true);
++    let mut compute_units_consumed = 0;
++    let result = invoke_context
++        .process_instruction(&mut compute_units_consumed, &mut ExecuteTimings::default());
++    invoke_context.set_try_scope(false);
++    let sub_meter_remaining = invoke_context
++        .transaction_context
++        .compute_meter
++        .get_remaining();
++
++    // A try only succeeds if it leaves every account it could write in a valid rent state, so
++    // that nothing it did can fail the transaction later.
++    let result = result
++        .and_then(|()| check_rent_transitions(invoke_context, &checkpoint))
++        .and_then(|()| check_caller_can_hold(invoke_context, &accounts));
++
++    let status = match result {
++        Ok(()) => {
++            // Unused compute units go back to the caller.
++            invoke_context
++                .transaction_context
++                .compute_meter
++                .set_remaining(reserved_remaining.saturating_add(sub_meter_remaining));
++            drop(checkpoint);
++            SUCCESS
++        }
++        Err(err) if !is_recoverable(&err) => {
++            // The transaction aborts, but its executed compute units still count.
++            invoke_context
++                .transaction_context
++                .compute_meter
++                .set_remaining(reserved_remaining.saturating_add(sub_meter_remaining));
++            return Err(Box::new(err));
++        }
++        Err(_) => {
++            // A failed try spends the whole sub-meter, so the result never depends on how many
++            // compute units the failure happened to consume.
++            invoke_context
++                .transaction_context
++                .compute_meter
++                .set_remaining(reserved_remaining);
++            invoke_context.transaction_context.rollback(checkpoint)?;
++            let trace_length = invoke_context
++                .transaction_context
++                .get_instruction_trace_length();
++            invoke_context.retain_register_traces_below(trace_length);
++            // The failed callee's logs go too, only a marker remains.
++            if let (Some(log_collector), Some((len, bytes_written, limit_warning))) =
++                (invoke_context.get_log_collector(), log_mark)
++            {
++                let mut log_collector = log_collector.borrow_mut();
++                log_collector.messages.truncate(len);
++                log_collector.bytes_written = bytes_written;
++                log_collector.limit_warning = limit_warning;
++            }
++            ic_msg!(invoke_context, "Program {} try failed", callee_program_id);
++            TRY_INVOKE_FAILED
++        }
++    };
++
++    // The caller sees either the callee's changes or the restored accounts.
++    cpi_exit(invoke_context, &mut accounts)?;
++    Ok(status)
++}
++
++/// A callee may grow an account by up to `MAX_PERMITTED_DATA_INCREASE` beyond its own view of
++/// it, which can be more than the caller's view has room for (e.g. after an earlier try grew it).
++/// `cpi_exit` would abort the transaction for that, so a try that does it fails instead.
++fn check_caller_can_hold(
++    invoke_context: &InvokeContext,
++    accounts: &[TranslatedAccount<'_>],
++) -> Result<(), InstructionError> {
++    let is_caller_loader_deprecated = !invoke_context.get_check_aligned();
++    let instruction_context = invoke_context
++        .transaction_context
++        .get_current_instruction_context()?;
++    for translated_account in accounts {
++        if !translated_account.update_caller_account_info {
++            continue;
++        }
++        let post_len = instruction_context
++            .try_borrow_instruction_account(translated_account.index_in_caller)?
++            .get_data()
++            .len();
++        let reserved = translated_account
++            .caller_account
++            .address_space_reserved_for_account(is_caller_loader_deprecated);
++        if post_len > reserved {
++            return Err(InstructionError::InvalidRealloc);
++        }
++    }
++    Ok(())
++}
++
++/// Applies the transaction's post-execution rent rules to the accounts a try could write,
++/// comparing them to their state when the try started.
++fn check_rent_transitions(
++    invoke_context: &InvokeContext,
++    checkpoint: &TryInvokeCheckpoint,
++) -> Result<(), InstructionError> {
++    #[derive(PartialEq)]
++    enum RentState {
++        Uninitialized,
++        RentPaying { lamports: u64, data_size: usize },
++        RentExempt,
++    }
++    let rent_state = |lamports: u64, data_size: usize| {
++        if lamports == 0 {
++            RentState::Uninitialized
++        } else if lamports >= invoke_context
++            .transaction_context
++            .get_rent()
++            .minimum_balance(data_size)
++        {
++            RentState::RentExempt
++        } else {
++            RentState::RentPaying {
++                lamports,
++                data_size,
++            }
++        }
++    };
++    // SIMD-0392
++    let relax = invoke_context
++        .get_feature_set()
++        .relax_post_exec_min_balance_check;
++
++    let transaction_context = &invoke_context.transaction_context;
++    for pre in checkpoint.accounts() {
++        let index = pre.index_in_transaction();
++        if solana_sdk_ids::incinerator::check_id(
++            transaction_context.get_key_of_account_at_index(index)?,
++        ) {
++            continue;
++        }
++        let post = transaction_context.accounts().try_borrow(index)?;
++
++        let pre_state = match rent_state(pre.lamports(), pre.data_len()) {
++            RentState::RentPaying { .. } if relax => RentState::RentExempt,
++            pre_state => pre_state,
++        };
++        let relax_rent_exempt_criteria = relax
++            && pre.data_len() >= post.data().len()
++            && pre_state == RentState::RentExempt
++            && pre.owner() == post.owner();
++        let post_state = match rent_state(post.lamports(), post.data().len()) {
++            RentState::RentPaying { lamports, .. }
++                if relax_rent_exempt_criteria && lamports >= pre.lamports() =>
++            {
++                RentState::RentExempt
++            }
++            post_state => post_state,
++        };
++
++        let allowed = match (&pre_state, &post_state) {
++            (_, RentState::Uninitialized | RentState::RentExempt) => true,
++            (
++                RentState::RentPaying {
++                    lamports: pre_lamports,
++                    data_size: pre_data_size,
++                },
++                RentState::RentPaying {
++                    lamports: post_lamports,
++                    data_size: post_data_size,
++                },
++            ) => post_data_size == pre_data_size && post_lamports <= pre_lamports,
++            _ => false,
++        };
++        if !allowed {
++            return Err(InstructionError::AccountNotRentExempt);
++        }
++    }
++    Ok(())
++}
++
++/// Errors a tried CPI must never swallow.
++fn is_recoverable(err: &InstructionError) -> bool {
++    // The leader drops transactions that bail out, replay does not, so they can't be observable.
++    !matches!(err, InstructionError::BailOut)
++}
++
++/// CPI entry.
++///
++/// Translate the inputs to the syscall and synchronize the caller's account
++/// changes so the callee can see them.
++fn cpi_entry<'a, S: SyscallInvokeSigned>(
++    invoke_context: &mut InvokeContext,
++    instruction_addr: u64,
++    account_infos_addr: u64,
++    account_infos_len: u64,
++    signers_seeds_addr: u64,
++    signers_seeds_len: u64,
++) -> Result<Vec<TranslatedAccount<'a>>, Error> {
+     let amount = invoke_context.get_execution_cost().invoke_units;
+     invoke_context.consume_checked(amount)?;
+     let virtual_address_space_adjustments = invoke_context
+@@ -1039,18 +1381,25 @@
+             translated_account.update_caller_account_info || update_caller;
+     }
+ 
+-    // Process the callee instruction
+-    let mut compute_units_consumed = 0;
+-    invoke_context
+-        .process_instruction(&mut compute_units_consumed, &mut ExecuteTimings::default())?;
++    Ok(accounts)
++}
+ 
+-    // re-bind to please the borrow checker
++/// CPI exit.
++///
++/// Synchronize the callee's account changes so the caller can see them.
++fn cpi_exit(
++    invoke_context: &mut InvokeContext,
++    accounts: &mut [TranslatedAccount<'_>],
++) -> Result<(), Error> {
++    let virtual_address_space_adjustments = invoke_context
++        .get_feature_set()
++        .virtual_address_space_adjustments;
++    let account_data_direct_mapping = invoke_context.get_feature_set().account_data_direct_mapping;
++    let check_aligned = invoke_context.get_check_aligned();
++
+     let transaction_context = &invoke_context.transaction_context;
+     let instruction_context = transaction_context.get_current_instruction_context()?;
+ 
+-    // CPI exit.
+-    //
+-    // Synchronize the callee's account changes so the caller can see them.
+     for translated_account in accounts.iter_mut() {
+         let mut callee_account = instruction_context
+             .try_borrow_instruction_account(translated_account.index_in_caller)?;
+@@ -1089,7 +1438,7 @@
+         }
+     }
+ 
+-    Ok(SUCCESS)
++    Ok(())
+ }
+ 
+ /// Account data and metadata that has been translated from caller space.
+diff -ruN a/solana-program-runtime-4.5.1/src/invoke_context.rs b/solana-program-runtime-4.5.1/src/invoke_context.rs
+--- a/solana-program-runtime-4.5.1/src/invoke_context.rs
++++ b/solana-program-runtime-4.5.1/src/invoke_context.rs
+@@ -211,6 +211,8 @@
+     pub memory_contexts: MemoryContexts,
+     /// Pairs of index in TX instruction trace and VM register trace
+     register_traces: Vec<(usize, Vec<[u64; 12]>)>,
++    /// Set while a CPI made through `sol_try_invoke_signed_v2` is executing
++    try_scope: bool,
+     /// Debug port to use for this executing transaction.
+     #[cfg(feature = "sbpf-debugger")]
+     pub debug_port: Option<u16>,
+@@ -236,9 +238,25 @@
+             timings: ExecuteDetailsTimings::default(),
+             memory_contexts: MemoryContexts::new(),
+             register_traces: Vec::new(),
++            try_scope: false,
+             #[cfg(feature = "sbpf-debugger")]
+             debug_port: None,
+         }
++    }
++
++    /// Returns true while a CPI made through `sol_try_invoke_signed_v2` is executing
++    pub fn is_in_try_scope(&self) -> bool {
++        self.try_scope
++    }
++
++    pub(crate) fn set_try_scope(&mut self, try_scope: bool) {
++        self.try_scope = try_scope;
++    }
++
++    /// Drops the register traces of instructions removed from the trace by a failed try
++    pub(crate) fn retain_register_traces_below(&mut self, instruction_trace_length: usize) {
++        self.register_traces
++            .retain(|(index_in_trace, _)| *index_in_trace < instruction_trace_length);
+     }
+ 
+     /// Push a stack frame onto the invocation stack
+diff -ruN a/solana-syscalls-4.5.1/src/cpi.rs b/solana-syscalls-4.5.1/src/cpi.rs
+--- a/solana-syscalls-4.5.1/src/cpi.rs
++++ b/solana-syscalls-4.5.1/src/cpi.rs
+@@ -3,6 +3,7 @@
+     solana_instruction::Instruction,
+     solana_program_runtime::cpi::{
+         SolInstruction, SyscallInvokeSigned, TranslatedAccount, cpi_common, translate_accounts_c,
++        try_cpi_common,
+         translate_accounts_rust, translate_accounts_v2, translate_instruction_c,
+         translate_instruction_rust, translate_instruction_v2,
+     },
+@@ -137,5 +138,44 @@
+         invoke_context: &InvokeContext,
+     ) -> Result<Vec<TranslatedAccount<'a>>, Error> {
+         translate_accounts_v2(account_metas_addr, account_metas_len, invoke_context)
++    }
++}
++
++/// Recoverable cross-program invocation called from `sol_try_invoke_signed_v2`
++///
++/// Same arguments as `sol_invoke_signed_v2`, plus the compute units the callee may use. Returns
++/// 0 if the callee succeeded, or 1 if it failed and all of its changes were rolled back.
++pub struct SyscallTryInvokeSignedV2 {}
++impl BuiltinFunctionDefinition<InvokeContext<'_, '_>> for SyscallTryInvokeSignedV2 {
++    type Error = Error;
++    fn rust(
++        invoke_context: &mut InvokeContext<'_, '_>,
++        instruction_addr: u64,
++        signers_seeds_addr: u64,
++        signers_seeds_len: u64,
++        max_compute_units: u64,
++        _arg5: u64,
++    ) -> Result<u64, Error> {
++        let check_aligned = invoke_context.get_check_aligned();
++
++        // Like `invoke_signed_v2`, `try_invoke_signed_v2` requires check_aligned to be `true`
++        // (ABIv1).
++        if !check_aligned {
++            return Err(MemoryTranslationError::UnalignedPointer.into());
++        }
++
++        let memory_mapping = invoke_context.memory_contexts.memory_mapping()?;
++        let ix_c =
++            translate_type::<SolInstruction>(memory_mapping, instruction_addr, check_aligned)?;
++
++        try_cpi_common::<SyscallInvokeSignedV2>(
++            invoke_context,
++            instruction_addr,
++            ix_c.accounts_addr,
++            ix_c.accounts_len,
++            signers_seeds_addr,
++            signers_seeds_len,
++            max_compute_units,
++        )
+     }
+ }
+diff -ruN a/solana-syscalls-4.5.1/src/lib.rs b/solana-syscalls-4.5.1/src/lib.rs
+--- a/solana-syscalls-4.5.1/src/lib.rs
++++ b/solana-syscalls-4.5.1/src/lib.rs
+@@ -1,6 +1,9 @@
+ #![cfg(feature = "agave-unstable-api")]
+ pub use self::{
+-    cpi::{SyscallInvokeSignedC, SyscallInvokeSignedRust, SyscallInvokeSignedV2},
++    cpi::{
++        SyscallInvokeSignedC, SyscallInvokeSignedRust, SyscallInvokeSignedV2,
++        SyscallTryInvokeSignedV2,
++    },
+     logging::{
+         SyscallLog, SyscallLogBpfComputeUnits, SyscallLogData, SyscallLogPubkey, SyscallLogU64,
+     },
+@@ -116,6 +119,12 @@
+     InvalidPointer,
+     #[error("Arithmetic overflow")]
+     ArithmeticOverflow,
++    #[error("sol_try_invoke_signed_v2 can only be called from a top-level instruction")]
++    TryInvokeNotTopLevel,
++    #[error("Program {0} can not be called by sol_try_invoke_signed_v2")]
++    TryInvokeProgramNotSupported(Pubkey),
++    #[error("sol_try_invoke_signed_v2 requested {requested} compute units, only {remaining} remain")]
++    TryInvokeComputeUnitsUnavailable { requested: u64, remaining: u64 },
+ }
+ 
+ impl SyscallError {
+@@ -165,6 +174,17 @@
+                 max_account_infos,
+             },
+             CpiError::ProgramNotSupported(pubkey) => SyscallError::ProgramNotSupported(pubkey),
++            CpiError::TryInvokeNotTopLevel => SyscallError::TryInvokeNotTopLevel,
++            CpiError::TryInvokeProgramNotSupported(pubkey) => {
++                SyscallError::TryInvokeProgramNotSupported(pubkey)
++            }
++            CpiError::TryInvokeComputeUnitsUnavailable {
++                requested,
++                remaining,
++            } => SyscallError::TryInvokeComputeUnitsUnavailable {
++                requested,
++                remaining,
++            },
+         }
+     }
+ }
+@@ -455,6 +475,12 @@
+         invoke_signed_v2,
+         "sol_invoke_signed_v2",
+         SyscallInvokeSignedV2
++    )?;
++    register_feature_gated_function!(
++        result,
++        invoke_signed_v2,
++        "sol_try_invoke_signed_v2",
++        SyscallTryInvokeSignedV2
+     )?;
+ 
+     // Memory allocator
+diff -ruN a/solana-transaction-context-4.5.1/src/transaction.rs b/solana-transaction-context-4.5.1/src/transaction.rs
+--- a/solana-transaction-context-4.5.1/src/transaction.rs
++++ b/solana-transaction-context-4.5.1/src/transaction.rs
+@@ -6,7 +6,7 @@
+         DropOnBailOut, IndexOfAccount, MAX_ACCOUNT_DATA_GROWTH_PER_TRANSACTION,
+         MAX_ACCOUNT_DATA_LEN, MAX_ACCOUNTS_PER_INSTRUCTION, MAX_ACCOUNTS_PER_TRANSACTION,
+         instruction::{InstructionContext, InstructionFrame},
+-        transaction_accounts::{KeyedAccountSharedData, TransactionAccounts},
++        transaction_accounts::{AccountSnapshot, KeyedAccountSharedData, TransactionAccounts},
+         vm_addresses::{
+             GUEST_INSTRUCTION_ACCOUNT_BASE_ADDRESS, GUEST_INSTRUCTION_DATA_BASE_ADDRESS,
+             GUEST_REGION_SIZE, RETURN_DATA_SCRATCHPAD,
+@@ -58,6 +58,11 @@
+         self.0.get()
+     }
+ 
++    /// Replaces the remaining compute units, used to run a tried CPI on its own sub-meter
++    pub fn set_remaining(&self, remaining: u64) {
++        self.0.set(remaining);
++    }
++
+     /// Construct from compute units
+     pub fn new(remaining: u64) -> Self {
+         Self(Cell::new(remaining))
+@@ -144,9 +149,44 @@
+     /// Each entry in `instruction_data` represents the data for instruction at the corresponding
+     /// index.
+     instruction_data: Vec<Cow<'ix_data, [u8]>>,
++    /// CPIs removed from the trace by failed tries. They still count toward the trace limit.
++    reverted_cpis: usize,
+ }
+ 
++/// Length of the instruction trace before a tried CPI was added to it, see
++/// [`TransactionContext::trace_mark`].
++#[derive(Debug)]
+ #[cfg(not(any(target_arch = "bpf", target_arch = "sbf")))]
++pub struct TraceMark {
++    instruction_trace_len: usize,
++    configured_instructions: usize,
++    total_number_of_instructions_in_trace: u16,
++    number_of_cpis_in_trace: u16,
++    cpi_data_scratchpad: VmSlice<u8>,
++    cpi_accounts_scratchpad: VmSlice<InstructionAccount>,
++}
++
++/// Transaction state captured before a tried CPI, see [`TransactionContext::checkpoint`].
++#[derive(Debug)]
++#[cfg(not(any(target_arch = "bpf", target_arch = "sbf")))]
++pub struct TryInvokeCheckpoint {
++    accounts: Vec<AccountSnapshot>,
++    lamports_delta: i128,
++    resize_delta: i64,
++    return_data_pubkey: Pubkey,
++    return_data: Vec<u8>,
++    trace_mark: TraceMark,
++}
++
++#[cfg(not(any(target_arch = "bpf", target_arch = "sbf")))]
++impl TryInvokeCheckpoint {
++    /// The saved accounts
++    pub fn accounts(&self) -> &[AccountSnapshot] {
++        &self.accounts
++    }
++}
++
++#[cfg(not(any(target_arch = "bpf", target_arch = "sbf")))]
+ impl<'ix_data> TransactionContext<'ix_data> {
+     /// Constructs a new TransactionContext
+     pub fn new_with_feature_flags(
+@@ -205,6 +245,7 @@
+             instruction_accounts: Vec::with_capacity(instruction_trace_capacity),
+             deduplication_maps: Vec::with_capacity(instruction_trace_capacity),
+             instruction_data: Vec::with_capacity(instruction_trace_capacity),
++            reverted_cpis: 0,
+         }
+     }
+ 
+@@ -558,17 +599,19 @@
+             instruction.nesting_level = nesting_level as u16;
+         }
+ 
+-        if !detect_overflow_early
+-            && self.number_of_called_instructions_in_trace() >= self.instruction_trace_capacity
+-        {
++        // CPIs removed by failed tries keep their place in the trace limit.
++        let called_instructions = self
++            .number_of_called_instructions_in_trace()
++            .saturating_add(self.reverted_cpis);
++        if !detect_overflow_early && called_instructions >= self.instruction_trace_capacity {
+             return Err(InstructionError::MaxInstructionTraceLengthExceeded);
+         }
+ 
+         if detect_overflow_early
+-            && ((self.transaction_frame.total_number_of_instructions_in_trace as usize
++            && (((self.transaction_frame.total_number_of_instructions_in_trace as usize)
++                .saturating_add(self.reverted_cpis)
+                 > self.instruction_trace_capacity)
+-                || (self.number_of_called_instructions_in_trace()
+-                    >= self.instruction_trace_capacity))
++                || (called_instructions >= self.instruction_trace_capacity))
+         {
+             // The condition after the OR is necessary if in any case we execute more top
+             // level instructions than expected, since `total_number_of_instructions_in_trace` is
+@@ -650,6 +693,95 @@
+         } else {
+             Ok(())
+         }
++    }
++
++    /// Remembers the instruction trace before the next CPI is configured, so that a failed try
++    /// can remove that CPI and everything it called from the trace.
++    pub fn trace_mark(&self) -> TraceMark {
++        TraceMark {
++            instruction_trace_len: self.instruction_trace.len(),
++            configured_instructions: self.instruction_accounts.len(),
++            total_number_of_instructions_in_trace: self
++                .transaction_frame
++                .total_number_of_instructions_in_trace,
++            number_of_cpis_in_trace: self.transaction_frame.number_of_cpis_in_trace,
++            cpi_data_scratchpad: self.transaction_frame.cpi_data_scratchpad,
++            cpi_accounts_scratchpad: self.transaction_frame.cpi_accounts_scratchpad,
++        }
++    }
++
++    /// Captures everything a failed tried CPI could change: the given (writable) accounts, the
++    /// lamport and data size deltas, the return data and the instruction trace.
++    pub fn checkpoint(
++        &self,
++        writable_accounts: &[IndexOfAccount],
++        trace_mark: TraceMark,
++    ) -> Result<TryInvokeCheckpoint, InstructionError> {
++        let accounts = writable_accounts
++            .iter()
++            .map(|index| self.accounts.snapshot(*index))
++            .collect::<Result<Vec<_>, _>>()?;
++        Ok(TryInvokeCheckpoint {
++            accounts,
++            lamports_delta: self.lamports_delta.get(),
++            resize_delta: self.accounts.resize_delta(),
++            return_data_pubkey: self.transaction_frame.return_data_pubkey,
++            return_data: self.return_data_bytes.clone(),
++            trace_mark,
++        })
++    }
++
++    /// Undoes everything that happened since `checkpoint` was taken. The tried CPI and
++    /// everything it called are removed from the instruction trace, so they never show up in the
++    /// transaction's metadata, but they keep counting toward the trace limit.
++    pub fn rollback(&mut self, checkpoint: TryInvokeCheckpoint) -> Result<(), InstructionError> {
++        for snapshot in checkpoint.accounts {
++            self.accounts.restore(snapshot)?;
++        }
++        self.lamports_delta.set(checkpoint.lamports_delta);
++        self.accounts.set_resize_delta(checkpoint.resize_delta);
++        self.set_return_data(checkpoint.return_data_pubkey, checkpoint.return_data)?;
++
++        let mark = checkpoint.trace_mark;
++        self.reverted_cpis = self.reverted_cpis.saturating_add(
++            self.transaction_frame
++                .number_of_cpis_in_trace
++                .saturating_sub(mark.number_of_cpis_in_trace) as usize,
++        );
++        // Only frames above the caller's can be removed.
++        if self
++            .instruction_stack
++            .iter()
++            .any(|index_in_trace| *index_in_trace >= mark.instruction_trace_len.saturating_sub(1))
++        {
++            return Err(InstructionError::CallDepth);
++        }
++        self.instruction_trace.truncate(mark.instruction_trace_len);
++        // The last frame is the placeholder for the next instruction again.
++        if let Some(placeholder) = self.instruction_trace.last_mut() {
++            *placeholder = InstructionFrame::default();
++        }
++        self.instruction_accounts
++            .truncate(mark.configured_instructions);
++        self.deduplication_maps
++            .truncate(mark.configured_instructions);
++        self.instruction_data.truncate(mark.configured_instructions);
++        self.transaction_frame.total_number_of_instructions_in_trace =
++            mark.total_number_of_instructions_in_trace;
++        self.transaction_frame.number_of_cpis_in_trace = mark.number_of_cpis_in_trace;
++        self.transaction_frame.cpi_data_scratchpad = mark.cpi_data_scratchpad;
++        self.transaction_frame.cpi_accounts_scratchpad = mark.cpi_accounts_scratchpad;
++        Ok(())
++    }
++
++    /// Net lamports created (positive) or destroyed (negative) by the instructions on the stack
++    pub fn get_lamports_delta(&self) -> i128 {
++        self.lamports_delta.get()
++    }
++
++    /// The rent parameters of this transaction
++    pub fn get_rent(&self) -> &Rent {
++        &self.rent
+     }
+ 
+     /// Gets the return data of the current instruction or any above
+diff -ruN a/solana-transaction-context-4.5.1/src/transaction_accounts.rs b/solana-transaction-context-4.5.1/src/transaction_accounts.rs
+--- a/solana-transaction-context-4.5.1/src/transaction_accounts.rs
++++ b/solana-transaction-context-4.5.1/src/transaction_accounts.rs
+@@ -254,6 +254,38 @@
+ 
+ /// An account key and the matching account
+ #[cfg(not(any(target_arch = "bpf", target_arch = "sbf")))]
++/// Saved state of one transaction account, see [`TransactionAccounts::snapshot`].
++#[derive(Debug)]
++#[cfg(not(any(target_arch = "bpf", target_arch = "sbf")))]
++pub struct AccountSnapshot {
++    index_in_transaction: IndexOfAccount,
++    owner: Pubkey,
++    lamports: u64,
++    rent_epoch: u64,
++    executable: bool,
++    payload: Arc<Vec<u8>>,
++    touched: bool,
++}
++
++#[cfg(not(any(target_arch = "bpf", target_arch = "sbf")))]
++impl AccountSnapshot {
++    pub fn index_in_transaction(&self) -> IndexOfAccount {
++        self.index_in_transaction
++    }
++
++    pub fn owner(&self) -> &Pubkey {
++        &self.owner
++    }
++
++    pub fn lamports(&self) -> u64 {
++        self.lamports
++    }
++
++    pub fn data_len(&self) -> usize {
++        self.payload.len()
++    }
++}
++
+ pub type KeyedAccountSharedData = (Pubkey, AccountSharedData);
+ #[cfg(not(any(target_arch = "bpf", target_arch = "sbf")))]
+ pub(crate) type DeconstructedTransactionAccounts =
+@@ -491,6 +523,55 @@
+ 
+     pub fn resize_delta(&self) -> i64 {
+         self.resize_delta.get()
++    }
++
++    pub(crate) fn set_resize_delta(&self, resize_delta: i64) {
++        self.resize_delta.set(resize_delta);
++    }
++
++    /// Saves the full state of an account so that it can be restored with [`Self::restore`].
++    ///
++    /// The payload is not copied: the snapshot holds another reference to the shared buffer, so
++    /// every later write to the account goes through copy-on-write and leaves the snapshot intact.
++    pub(crate) fn snapshot(
++        &self,
++        index: IndexOfAccount,
++    ) -> Result<AccountSnapshot, InstructionError> {
++        let account = self.try_borrow(index)?;
++        let touched = self
++            .touched_flags
++            .get(index as usize)
++            .ok_or(InstructionError::MissingAccount)?
++            .get();
++        Ok(AccountSnapshot {
++            index_in_transaction: index,
++            owner: account.account.abi_account.owner,
++            lamports: account.account.abi_account.lamports,
++            rent_epoch: account.account.private_fields.rent_epoch,
++            executable: account.account.private_fields.executable,
++            payload: Arc::clone(&account.account.private_fields.payload),
++            touched,
++        })
++    }
++
++    /// Puts an account back into the state captured by [`Self::snapshot`].
++    pub(crate) fn restore(&self, snapshot: AccountSnapshot) -> Result<(), InstructionError> {
++        let account = self.try_borrow_mut(snapshot.index_in_transaction)?;
++        account.account.abi_account.owner = snapshot.owner;
++        account.account.abi_account.lamports = snapshot.lamports;
++        account
++            .account
++            .abi_account
++            .payload
++            .set_len(snapshot.payload.len() as u64);
++        account.account.private_fields.rent_epoch = snapshot.rent_epoch;
++        account.account.private_fields.executable = snapshot.executable;
++        account.account.private_fields.payload = snapshot.payload;
++        self.touched_flags
++            .get(snapshot.index_in_transaction as usize)
++            .ok_or(InstructionError::MissingAccount)?
++            .set(snapshot.touched);
++        Ok(())
+     }
+ 
+     pub(crate) fn account_key(&self, index: IndexOfAccount) -> Option<&Pubkey> {

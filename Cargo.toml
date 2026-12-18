@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["harness", "try-invoke", "programs/try-probe"]
+
+[patch.crates-io]
+solana-program-runtime = { path = "vendor/solana-program-runtime-4.5.1" }
+solana-syscalls = { path = "vendor/solana-syscalls-4.5.1" }
+solana-transaction-context = { path = "vendor/solana-transaction-context-4.5.1" }
+mollusk-svm = { path = "vendor/mollusk-svm-0.18.1" }
+mollusk-svm-result = { path = "vendor/mollusk-svm-result-0.18.1" }

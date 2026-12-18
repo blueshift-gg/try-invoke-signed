@@ -1,0 +1,13 @@
+{
+  "logs": [
+    "Program caller invoke [1]",
+    "Program caller try invoke [1]",
+    "Program callee try failed",
+    "Program caller consumed 101677 of 1400000 compute units",
+    "Program caller success",
+    "Program target invoke [1]",
+    "Program is not deployed",
+    "Program target failed: Unsupported program id"
+  ],
+  "result": "Err(InstructionError(1, UnsupportedProgramId))"
+}
