@@ -867,3 +867,21 @@ fn failed_try_gives_back_the_log_limit() {
         assert_eq!(logs.iter().filter(|l| *l == "Log truncated").count(), 1);
     }
 }
+
+/// Residual risk: the instruction trace is the one transaction-wide limit a failed try does not
+/// give back. A callee that fills it makes every later try fail (the limit is checked when the
+/// callee is pushed, inside the try) and every later plain CPI abort.
+#[test]
+fn callee_that_fills_the_trace_makes_later_tries_fail() {
+    for direct_mapping in MODES {
+        let env = Env::new(Options { direct_mapping, ..Default::default() });
+        let result = env.try_seq(&[(1_000_000, &[OP_FILL_TRACE]), (MAX_CU, &[OP_NOOP])]);
+        assert_success(&env, &result, "fill then noop");
+        assert_eq!(env.state_u64(&result, state::SEQ_RESULTS), 0b11);
+        let starved = env.state_u64(&result, state::SEQ_CU + 8);
+
+        // It costs what any other failed try costs.
+        let result = env.try_seq(&[(MAX_CU, &[OP_WRITE_FLUSH_FAIL])]);
+        assert_eq!(env.state_u64(&result, state::SEQ_CU), starved);
+    }
+}

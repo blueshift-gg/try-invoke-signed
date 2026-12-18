@@ -54,7 +54,7 @@ Discussion: https://github.com/solana-foundation/solana-improvement-documents/di
 | `try-invoke/` | The `#[must_use]` Rust wrapper that returns a `Result` |
 | `programs/try-probe/` | A test program that can produce every failure mode |
 | `harness/tests/try_invoke.rs` | Behaviour tests (20) |
-| `harness/tests/attacks.rs` | Consensus, rollback and log attacks (14) |
+| `harness/tests/attacks.rs` | Consensus, rollback and log attacks (15) |
 | `results/` | Result files from the runs below |
 
 ## Running
@@ -68,7 +68,7 @@ cargo test -p harness --release
 
 ## Results
 
-All 34 tests pass on each machine:
+All 35 tests pass on each machine:
 
 | Machine | sBPF execution |
 | --- | --- |
